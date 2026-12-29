@@ -1,5 +1,5 @@
 [project]
-name = "auto-meating-in-an-assembly"
+name = "cad-automate-brep"
 version = "0.1.0"
 description = "Add your description here"
 requires-python = ">=3.12"
@@ -16,3 +16,7 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

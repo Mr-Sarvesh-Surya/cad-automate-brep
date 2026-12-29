@@ -21,7 +21,7 @@ wheels = [
 ]
 
 [[package]]
-name = "auto-meating-in-an-assembly"
+name = "cad-automate-brep"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
