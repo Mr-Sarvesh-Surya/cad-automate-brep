@@ -3,6 +3,7 @@
 from cad_automate.loading.loader import (
     AssemblyNode,
     LoadedAssembly,
+    load_assemblies,
     load_assembly,
     load_step,
 )
@@ -10,6 +11,7 @@ from cad_automate.loading.loader import (
 __all__ = [
     "AssemblyNode",
     "LoadedAssembly",
+    "load_assemblies",
     "load_assembly",
     "load_step",
 ]

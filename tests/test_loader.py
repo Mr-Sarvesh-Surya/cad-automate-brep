@@ -24,7 +24,7 @@ from OCP.TopoDS import TopoDS_Compound
 from OCP.XCAFApp import XCAFApp_Application
 from OCP.XCAFDoc import XCAFDoc_DocumentTool
 
-from cad_automate.loading import load_assembly, load_step
+from cad_automate.loading import load_assemblies, load_assembly, load_step
 
 
 # --------------------------------------------------------------------------
@@ -238,3 +238,48 @@ def test_deterministic_ids_across_repeated_loads(tmp_path: Path):
 def test_missing_file_raises_file_not_found(tmp_path: Path):
     with pytest.raises(FileNotFoundError):
         load_step(tmp_path / "does_not_exist.step")
+
+
+def test_load_assemblies_combines_multiple_step_files_without_id_collisions(
+    tmp_path: Path,
+):
+    # Use two separate files (even with the same filename in different folders)
+    # to confirm file-index namespacing prevents any part_id/prototype_id clash.
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    file_a = _write_xcaf_assembly(dir_a / "part.step")
+    file_b = _write_flat_compound_step(dir_b / "part.step")
+
+    combined = load_assemblies([file_a, file_b])
+
+    assert combined.source_paths == [file_a, file_b]
+    # 3 parts from XCAF assembly + 2 parts from flat compound = 5 total
+    assert len(combined.parts) == 5
+    # Every part_id is globally unique across both files
+    part_ids = [p.part_id for p in combined.parts]
+    assert len(set(part_ids)) == 5
+    assert any(pid.startswith("file0:part::") for pid in part_ids)
+    assert any(pid.startswith("file1:part::") for pid in part_ids)
+
+    # Prototypes from file0 and file1 never collide, while prototype reuse
+    # inside file0 (the two cubes) is still preserved.
+    file0_parts = [p for p in combined.parts if p.part_id.startswith("file0:")]
+    file1_parts = [p for p in combined.parts if p.part_id.startswith("file1:")]
+    assert {p.prototype_id for p in file0_parts}.isdisjoint(
+        {p.prototype_id for p in file1_parts}
+    )
+    file0_cubes = [p for p in file0_parts if len(p.faces) == 6]
+    assert len(file0_cubes) == 2
+    assert file0_cubes[0].prototype_id == file0_cubes[1].prototype_id
+
+    # Combined tree prints both files cleanly
+    tree = combined.format_tree()
+    assert "file0:part::" in tree
+    assert "file1:part::" in tree
+
+
+def test_load_assemblies_rejects_empty_list():
+    with pytest.raises(ValueError, match="at least one STEP file"):
+        load_assemblies([])

@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "codegraph": {
+      "type": "stdio",
+      "command": "codegraph",
+      "args": [
+        "serve",
+        "--mcp",
+        "--path",
+        "D:\\Programming\\Anaconda_files\\Phyiscs_AI\\Auto_Meating_In_an_Assembly"
+      ]
+    }
+  }
+}

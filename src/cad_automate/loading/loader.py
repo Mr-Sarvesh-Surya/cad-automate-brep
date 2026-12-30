@@ -17,6 +17,7 @@ Key OCP geometry operations used here:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -67,11 +68,16 @@ class AssemblyNode:
 
 @dataclass
 class LoadedAssembly:
-    """Complete result of loading a STEP file: assembly tree + leaf parts."""
+    """Complete result of loading one or more STEP files: tree + leaf parts."""
 
     source_path: Path
     roots: list[AssemblyNode]
     parts: list[PartInstance]
+    source_paths: list[Path] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.source_paths:
+            self.source_paths = [self.source_path]
 
     def format_tree(self) -> str:
         """Render the assembly tree as an indented text diagram."""
@@ -398,6 +404,58 @@ def load_assembly(
     ]
 
     return LoadedAssembly(source_path=path, roots=roots, parts=parts)
+
+
+def _namespace_assembly(loaded: LoadedAssembly, prefix: str) -> None:
+    """Prefix every node, part, and prototype ID in-place with a file namespace."""
+    seen_parts: set[int] = set()
+
+    def _walk(node: AssemblyNode) -> None:
+        node.node_id = f"{prefix}::{node.node_id}"
+        if node.prototype_id is not None:
+            node.prototype_id = f"{prefix}::{node.prototype_id}"
+        if node.part is not None and id(node.part) not in seen_parts:
+            seen_parts.add(id(node.part))
+            node.part.part_id = f"{prefix}::{node.part.part_id}"
+            node.part.prototype_id = f"{prefix}::{node.part.prototype_id}"
+        for child in node.children:
+            _walk(child)
+
+    for root in loaded.roots:
+        _walk(root)
+
+
+def load_assemblies(
+    step_paths: Sequence[str | Path],
+    *,
+    unify_faces: bool = True,
+) -> LoadedAssembly:
+    """Load 2+ STEP files and combine them into a single target ``LoadedAssembly``.
+
+    Each file's ``node_id``, ``part_id``, and ``prototype_id`` are prefixed with
+    ``file<index>:<stem>::`` so label addresses starting at ``0:1:1:1`` in
+    different STEP files never collide downstream.
+    """
+    paths = [Path(p) for p in step_paths]
+    if not paths:
+        raise ValueError("step_paths must contain at least one STEP file")
+
+    combined_roots: list[AssemblyNode] = []
+    combined_parts: list[PartInstance] = []
+
+    for idx, path in enumerate(paths):
+        loaded = load_assembly(path, unify_faces=unify_faces)
+        prefix = f"file{idx}:{loaded.source_path.stem}"
+        _namespace_assembly(loaded, prefix)
+        combined_roots.extend(loaded.roots)
+        combined_parts.extend(loaded.parts)
+
+    return LoadedAssembly(
+        source_path=paths[0],
+        source_paths=paths,
+        roots=combined_roots,
+        parts=combined_parts,
+    )
 
 
 def load_step(
