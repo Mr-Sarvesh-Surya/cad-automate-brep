@@ -58,6 +58,8 @@ class PartInstance:
     faces: list[Any] = field(default_factory=list)
     # logical face id -> original STEP face indices merged into it
     face_origin_map: dict[int, list[int]] = field(default_factory=dict)
+    # logical face id -> native STEP/XCAF RGB color in [0, 1] (when present)
+    face_colors: dict[int, Vec3] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.location_4x4 = np.asarray(self.location_4x4, dtype=float)

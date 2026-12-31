@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CAD Auto-Mating Inspector</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three.module.min.js",
+        "three/addons/controls/OrbitControls.js": "/static/vendor/OrbitControls.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">CAD Auto-Mating Inspector</span>
+      <span class="brand-sub">Modules 1 &amp; 2 · B-Rep Tree &amp; Feature Verifier</span>
+    </div>
+
+    <div class="loader-controls">
+      <select id="workspace-select" title="STEP files discovered in workspace">
+        <option value="">-- Select workspace STEP file --</option>
+      </select>
+      <button id="btn-load-workspace" class="btn primary">Load</button>
+
+      <label class="btn" for="file-upload" title="Import one or more .step/.stp files from disk">
+        Import STEP…
+      </label>
+      <input id="file-upload" type="file" accept=".step,.stp,.STEP,.STP" multiple hidden />
+
+      <label class="chk-label" title="Merge split co-domain faces (e.g. half-cylinders into one bore)">
+        <input id="chk-unify" type="checkbox" checked />
+        Unify Faces
+      </label>
+    </div>
+
+    <div id="status-pill" class="status-pill">No model loaded</div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left: CAD Assembly & Feature Tree -->
+    <aside class="panel panel-left">
+      <div class="panel-header">
+        <span>Assembly &amp; Feature Tree</span>
+        <div class="panel-actions">
+          <button id="btn-expand-all" class="btn-mini" title="Expand all assemblies">Expand</button>
+          <button id="btn-collapse-all" class="btn-mini" title="Collapse all">Collapse</button>
+          <button id="btn-show-all" class="btn-mini" title="Show all parts">Show All</button>
+        </div>
+      </div>
+      <div class="tree-search-wrap">
+        <input id="tree-search" type="search" placeholder="Filter parts or features (e.g. cylinder, concave)…" />
+      </div>
+      <div id="tree-container" class="tree-container">
+        <div class="empty-hint">
+          Select a STEP file from the top bar or drag &amp; drop a <code>.step</code> / <code>.stp</code> file onto the 3D viewport.
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center: 3D CAD Viewport -->
+    <section class="viewport-wrap" id="viewport-wrap">
+      <div id="viewport" class="viewport"></div>
+
+      <div class="vp-toolbar">
+        <div class="tb-group">
+          <button class="tb-btn" data-view="fit" title="Fit All (F)">Fit</button>
+          <button class="tb-btn" data-view="iso" title="Isometric View">Iso</button>
+          <button class="tb-btn" data-view="front" title="Front View">Front</button>
+          <button class="tb-btn" data-view="top" title="Top View">Top</button>
+          <button class="tb-btn" data-view="right" title="Right View">Right</button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group">
+          <button class="tb-btn active" id="btn-mode-shaded-edges" data-mode="shaded_edges">Shaded+Edges</button>
+          <button class="tb-btn" id="btn-mode-shaded" data-mode="shaded">Shaded</button>
+          <button class="tb-btn" id="btn-mode-wireframe" data-mode="wireframe">Wire</button>
+          <button class="tb-btn" id="btn-mode-xray" data-mode="xray">X-Ray</button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group">
+          <button class="tb-btn" id="btn-toggle-normals" title="Show outward surface normals">Normals</button>
+          <button class="tb-btn" id="btn-toggle-convexity" title="Color faces by convexity (convex/concave/flat)">Convexity</button>
+          <button class="tb-btn" id="btn-toggle-dihedrals" title="Color shared edges by dihedral (green=convex, red=concave, blue=smooth)">Dihedrals</button>
+        </div>
+      </div>
+
+      <div id="legend-box" class="legend-box hidden"></div>
+      <div id="hover-hud" class="hover-hud hidden"></div>
+      <div id="drop-overlay" class="drop-overlay hidden">Drop STEP file(s) to load</div>
+      <div id="loading-overlay" class="loading-overlay hidden">
+        <div class="spinner"></div>
+        <div id="loading-text">Loading STEP assembly…</div>
+      </div>
+    </section>
+
+    <!-- Right: Feature Inspector -->
+    <aside class="panel panel-right">
+      <div class="panel-header">
+        <span>Feature Inspector</span>
+        <button id="btn-clear-selection" class="btn-mini">Clear</button>
+      </div>
+      <div id="inspector-body" class="inspector-body">
+        <div class="empty-hint">
+          Hover or click any face in the 3D model or Assembly Tree to inspect its B-Rep properties.
+          <br /><br />
+          Tip: <code>Ctrl+Click</code> faces to build a query face group.
+        </div>
+      </div>
+
+      <div class="selection-tray">
+        <div class="tray-header">
+          <span>Selected Faces (<span id="sel-count">0</span>)</span>
+          <button id="btn-copy-faces" class="btn-mini">Copy IDs</button>
+        </div>
+        <div id="sel-list" class="sel-list"></div>
+      </div>
+
+      <div id="warnings-box" class="warnings-box hidden"></div>
+    </aside>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -147,6 +147,9 @@ cad-automate-brep/
 │       │   ├── verify.py          # Module 5b
 │       │   └── dedup.py           # Module 6
 │       ├── viz/
+│       │   ├── tessellator.py     # GUI Phase 1: BRepMesh + edges + XCAF colors
+│       │   ├── inspector.py       # GUI Phase 1: FastAPI CAD Inspector server
+│       │   ├── static/            # GUI Phase 1: Three.js 3D viewport + tree UI
 │       │   └── reporter.py        # Module 7
 │       └── cli.py                 # typer: `match`, `list-faces`
 └── tests/
@@ -238,6 +241,19 @@ Lock these structures before writing any matching logic. Use **dataclasses** for
   - Cache results as JSON in `outputs/.cache/<sha256>.json`.
 - **Verification Gate (`tests/test_extractor.py`):** peg = convex with exact radius; bore = concave; planar normals point out of the solid; key side-to-side edges = convex, slot wall-to-floor edges = concave.
 
+### [ ] GUI Phase 1 — Interactive CAD Inspector (after Module 2)
+- **Files:** `viz/tessellator.py`, `viz/inspector.py`, `viz/static/` (FastAPI + Three.js local web app)
+- **Goal (built now):** visually inspect and verify Module 1 (assembly tree, unified faces, native STEP/XCAF colors) and Module 2 (primitive features, outward normals, face convexity, edge dihedrals) on real STEP files, and serve as the reusable front-end shell for the full software.
+- **Included in Phase 1:**
+  - Load single/multi-part STEP files (workspace quick-picker + drag-and-drop upload).
+  - CAD-style Assembly → Part → Feature tree with show/hide toggles and search.
+  - Shaded 3D viewport with native STEP/XCAF colors and crisp B-Rep crease edges.
+  - Bidirectional pointer hover & click highlighting (3D face ↔ tree node) plus live `FaceDescriptor` property inspector.
+  - Debug overlays: outward normal arrows, face convexity coloring, and edge dihedral coloring (`convex` / `concave` / `smooth`).
+  - Multi-face selection (`Copy Face IDs`) ready for Module 3+.
+- **Deferred to Phase 2 (Module 7):** interactive "Find Mates" execution, match-instance highlighting, fit/DOF/gap panels, and report/STEP/GLB export inside the same GUI.
+- **Verification Gate (`tests/test_inspector.py`):** tessellation produces valid meshes/edges/XCAF colors; FastAPI endpoints return tree, descriptors, and meshes cleanly.
+
 ### [ ] Module 3 — Query Group Signature Builder
 - **File:** `features/signature.py`
 - **Input:** selected `list[FaceDescriptor]` → **Output:** `GroupSignature`
@@ -310,6 +326,7 @@ Lock these structures before writing any matching logic. Use **dataclasses** for
   - **`report.json`** (`RunReport`): matches grouped **per instance** and **per part** (`by_part`), so "which parts are involved" is a direct lookup.
   - **`highlighted.step` / `highlighted.glb`:** the full target with **every involved part highlighted**; matched faces colored per instance (one color per instance, the same color on all parts of that instance); uninvolved parts greyed/transparent; an optional ghost copy of the query part at each instance pose. Built with `XCAFDoc_ColorTool` + `RWGltf_CafWriter`.
   - **PNG renders:** overview + one close-up per instance (offscreen VTK; dependency to be added).
+  - **GUI Phase 2 (`viz/inspector.py` + `viz/static/`):** plug Modules 3–6 into the existing CAD Inspector GUI so users can select query faces in 3D, run matching, and inspect highlighted match instances, fit classes, free DOFs, and signed gaps interactively.
 - **Verification Gate:** one `uv run cad-automate match ...` command runs end to end on `f4` and reproduces `tests/golden/f4.json` exactly.
 
 ---
@@ -327,9 +344,10 @@ Each scenario has a hand-labelled `tests/golden/scenario_X.json` (expected insta
 
 ## 8. Build Order
 1. Write `schemas.py` + Module 0 fixtures.
-2. **Planes-only vertical slice:** Modules 1 → 7 working minimally on `f2` and `f0`, to prove the contracts end to end.
-3. Widen to cylinders (`f1`), then multi-part (`f4`), then cones/tori.
-4. Run the real-CAD scenarios and the stress test.
+2. Build Modules 1 & 2 (`loader`, `extractor`), then **GUI Phase 1** (`viz/inspector`) to visually verify assembly trees, native colors, features, normals, and dihedrals on real STEP files.
+3. **Planes-only vertical slice:** Modules 3 → 7 (including **GUI Phase 2**) working minimally on `f2` and `f0`, to prove the contracts end to end.
+4. Widen to cylinders (`f1`), then multi-part (`f4`), then cones/tori.
+5. Run the real-CAD scenarios and the stress test.
 
 One module per task (AGENTS.md §4). Each step finishes only when `uv run pytest` passes.
 

@@ -29,6 +29,7 @@ from OCP.collections import (
 )
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.Interface import Interface_Static
+from OCP.Quantity import Quantity_Color
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.STEPCAFControl import STEPCAFControl_Reader
 from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
@@ -40,9 +41,15 @@ from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Face, TopoDS_Shape
 from OCP.XCAFApp import XCAFApp_Application
-from OCP.XCAFDoc import XCAFDoc_DocumentTool, XCAFDoc_ShapeTool
+from OCP.XCAFDoc import (
+    XCAFDoc_ColorGen,
+    XCAFDoc_ColorSurf,
+    XCAFDoc_ColorTool,
+    XCAFDoc_DocumentTool,
+    XCAFDoc_ShapeTool,
+)
 
-from cad_automate.schemas import PartInstance
+from cad_automate.schemas import PartInstance, Vec3
 
 
 # --------------------------------------------------------------------------
@@ -110,6 +117,32 @@ class _ProcessedPrototype:
     unified_shape: TopoDS_Shape
     faces: list[TopoDS_Face]
     face_origin_map: dict[int, list[int]]
+    face_colors: dict[int, Vec3] = field(default_factory=dict)
+    default_color: Vec3 | None = None
+
+
+def _get_xcaf_color(
+    color_tool: XCAFDoc_ColorTool | None,
+    target: TopoDS_Shape | TDF_Label | None,
+) -> Vec3 | None:
+    """Query XCAF surface/generic RGB color for a shape or label."""
+    if color_tool is None or target is None:
+        return None
+    qcol = Quantity_Color()
+    is_label = isinstance(target, TDF_Label)
+    for col_type in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen):
+        found = (
+            XCAFDoc_ColorTool.GetColor_s(target, col_type, qcol)
+            if is_label
+            else color_tool.GetColor(target, col_type, qcol)
+        )
+        if found:
+            return (
+                round(float(qcol.Red()), 4),
+                round(float(qcol.Green()), 4),
+                round(float(qcol.Blue()), 4),
+            )
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -167,6 +200,8 @@ def _process_prototype(
     raw_shape: TopoDS_Shape,
     *,
     unify_faces: bool,
+    color_tool: XCAFDoc_ColorTool | None = None,
+    proto_label: TDF_Label | None = None,
 ) -> _ProcessedPrototype:
     """Unify split co-domain faces on a local-frame prototype and index faces.
 
@@ -179,6 +214,20 @@ def _process_prototype(
     orig_map = _map_faces(local_shape)
     n_orig = orig_map.Extent()
 
+    # Extract native XCAF colors from the original faces and prototype before
+    # unification alters TopoDS_Face identities.
+    default_color = (
+        _get_xcaf_color(color_tool, raw_shape)
+        or _get_xcaf_color(color_tool, proto_label)
+    )
+    orig_face_colors: dict[int, Vec3] = {}
+    if color_tool is not None:
+        raw_orig_map = _map_faces(raw_shape)
+        for idx in range(min(n_orig, raw_orig_map.Extent())):
+            col = _get_xcaf_color(color_tool, raw_orig_map.FindKey(idx + 1))
+            if col is not None:
+                orig_face_colors[idx] = col
+
     if not unify_faces or n_orig == 0:
         faces = [TopoDS.Face(orig_map.FindKey(i)) for i in range(1, n_orig + 1)]
         origin_map = {i: [i] for i in range(n_orig)}
@@ -186,6 +235,8 @@ def _process_prototype(
             unified_shape=local_shape,
             faces=faces,
             face_origin_map=origin_map,
+            face_colors=orig_face_colors,
+            default_color=default_color,
         )
 
     # Stitch adjacent faces lying on the same analytical surface (planes,
@@ -213,10 +264,19 @@ def _process_prototype(
             if u_idx > 0:
                 origin_map[u_idx - 1].append(orig_idx)
 
+    logical_colors: dict[int, Vec3] = {}
+    for u_idx, orig_indices in origin_map.items():
+        for o_idx in orig_indices:
+            if o_idx in orig_face_colors:
+                logical_colors[u_idx] = orig_face_colors[o_idx]
+                break
+
     return _ProcessedPrototype(
         unified_shape=unified_shape,
         faces=faces,
         face_origin_map=origin_map,
+        face_colors=logical_colors,
+        default_color=default_color,
     )
 
 
@@ -226,10 +286,18 @@ def _instantiate_part(
     prototype_id: str,
     proto: _ProcessedPrototype,
     world_loc: TopLoc_Location,
+    *,
+    instance_color: Vec3 | None = None,
 ) -> PartInstance:
     """Place a cached prototype into the assembly world frame."""
     placed_shape = proto.unified_shape.Moved(world_loc)
     placed_faces = [TopoDS.Face(f.Moved(world_loc)) for f in proto.faces]
+    fallback = instance_color or proto.default_color
+    face_colors: dict[int, Vec3] = {}
+    for fid in range(len(placed_faces)):
+        col = proto.face_colors.get(fid) or fallback
+        if col is not None:
+            face_colors[fid] = col
     return PartInstance(
         part_id=part_id,
         part_name=part_name,
@@ -238,6 +306,7 @@ def _instantiate_part(
         shape=placed_shape,
         faces=placed_faces,
         face_origin_map={k: list(v) for k, v in proto.face_origin_map.items()},
+        face_colors=face_colors,
     )
 
 
@@ -283,6 +352,7 @@ def load_assembly(
         raise ValueError(f"Failed to transfer STEP document '{path}' into XCAF")
 
     shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    color_tool = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
 
     free_labels = Sequence_TDF_Label()
     shape_tool.GetFreeShapes(free_labels)
@@ -331,6 +401,7 @@ def load_assembly(
         # Branch 2: Leaf shape (single solid/shell, or flat multi-solid compound).
         proto_entry = _label_entry(target_label)
         raw_shape = XCAFDoc_ShapeTool.GetShape_s(target_label)
+        inst_color = _get_xcaf_color(color_tool, label)
 
         if raw_shape.ShapeType() == TopAbs_COMPOUND:
             solids = _extract_solids(raw_shape)
@@ -345,7 +416,10 @@ def load_assembly(
                     solid_name = f"{name}_solid_{idx}"
                     if solid_proto_id not in proto_cache:
                         proto_cache[solid_proto_id] = _process_prototype(
-                            solid, unify_faces=unify_faces
+                            solid,
+                            unify_faces=unify_faces,
+                            color_tool=color_tool,
+                            proto_label=target_label,
                         )
                     # Preserve any local placement carried by the solid itself.
                     solid_world_loc = world_loc.Multiplied(solid.Location())
@@ -355,6 +429,7 @@ def load_assembly(
                         prototype_id=solid_proto_id,
                         proto=proto_cache[solid_proto_id],
                         world_loc=solid_world_loc,
+                        instance_color=inst_color,
                     )
                     parts.append(part)
                     solid_children.append(
@@ -377,7 +452,10 @@ def load_assembly(
 
         if proto_entry not in proto_cache:
             proto_cache[proto_entry] = _process_prototype(
-                raw_shape, unify_faces=unify_faces
+                raw_shape,
+                unify_faces=unify_faces,
+                color_tool=color_tool,
+                proto_label=target_label,
             )
 
         part = _instantiate_part(
@@ -386,6 +464,7 @@ def load_assembly(
             prototype_id=proto_entry,
             proto=proto_cache[proto_entry],
             world_loc=world_loc,
+            instance_color=inst_color,
         )
         parts.append(part)
         return AssemblyNode(
