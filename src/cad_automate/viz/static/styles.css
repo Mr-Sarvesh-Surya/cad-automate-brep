@@ -247,6 +247,15 @@ html, body {
 .tree-row.selected {
   background: var(--selected-row);
   border-color: var(--amber);
+  box-shadow: inset 3px 0 0 var(--amber);
+  color: #fff;
+}
+
+.tree-row.selected-part {
+  background: rgba(0, 212, 255, 0.18);
+  border-color: #00d4ff;
+  box-shadow: inset 3px 0 0 #00d4ff;
+  color: #fff;
 }
 
 .tree-row.hidden-node {
@@ -376,17 +385,14 @@ html, body {
   border-color: var(--accent);
 }
 
-.hover-hud {
+.triad-canvas {
   position: absolute;
   bottom: 12px;
   left: 12px;
-  background: rgba(17, 20, 25, 0.9);
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-size: 12px;
-  font-family: var(--font-mono);
-  color: var(--text-0);
+  width: 116px;
+  height: 116px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(24, 29, 36, 0.72) 0%, rgba(17, 20, 25, 0.25) 75%, transparent 100%);
   pointer-events: none;
   z-index: 10;
 }
