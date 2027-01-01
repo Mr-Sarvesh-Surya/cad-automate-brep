@@ -17,13 +17,18 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepGProp import BRepGProp
+from OCP.BRepTools import BRepTools
+from OCP.GProp import GProp_GProps
 from OCP.collections import (
     IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher,
     IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher,
 )
 from OCP.GeomAbs import GeomAbs_Line
+from OCP.ShapeFix import ShapeFix_Face
+from OCP.ShapeUpgrade import ShapeUpgrade_ClosedFaceDivide
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
-from OCP.TopExp import TopExp
+from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
@@ -130,6 +135,96 @@ def _extract_edge_segments(
     return buckets
 
 
+def _extract_face_mesh(
+    face,
+    desc: FaceDescriptor | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float] | None:
+    """Extract (positions, normals, indices, tri_area) from a meshed TopoDS_Face."""
+    loc = TopLoc_Location()
+    tri = BRep_Tool.Triangulation_s(face, loc)
+    if tri is None or tri.NbNodes() == 0 or tri.NbTriangles() == 0:
+        return None
+
+    n_nodes = tri.NbNodes()
+    n_tris = tri.NbTriangles()
+    has_loc = not loc.IsIdentity()
+    trsf = loc.Transformation() if has_loc else None
+
+    pos = np.empty((n_nodes, 3), dtype=np.float64)
+    for i in range(1, n_nodes + 1):
+        p = tri.Node(i)
+        if has_loc:
+            p = p.Transformed(trsf)
+        pos[i - 1] = (p.X(), p.Y(), p.Z())
+
+    is_rev = face.Orientation() == TopAbs_REVERSED
+    idx = np.empty(n_tris * 3, dtype=np.int32)
+    for t in range(1, n_tris + 1):
+        i1, i2, i3 = tri.Triangle(t).Get()
+        base = (t - 1) * 3
+        if is_rev:
+            idx[base] = i1 - 1
+            idx[base + 1] = i3 - 1
+            idx[base + 2] = i2 - 1
+        else:
+            idx[base] = i1 - 1
+            idx[base + 1] = i2 - 1
+            idx[base + 2] = i3 - 1
+
+    if desc is not None and desc.surface_type == "plane":
+        nrm = np.tile(np.asarray(desc.direction, dtype=np.float64), (n_nodes, 1))
+    else:
+        nrm = _compute_smooth_normals(pos, idx)
+
+    tris = idx.reshape(-1, 3)
+    v0, v1, v2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+    tri_area = float(0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1).sum())
+    return pos, nrm, idx, tri_area
+
+
+def _tessellate_split_periodic_face(
+    face,
+    desc: FaceDescriptor | None,
+    lin_defl: float,
+    angular_deflection: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float] | None:
+    """Split a closed periodic face for triangulation when seam removal breaks OCCT's mesher."""
+    div = ShapeUpgrade_ClosedFaceDivide(face)
+    div.SetNbSplitPoints(2)
+    div.Perform()
+    res = div.Result()
+    BRepTools.Clean_s(res)
+    BRepMesh_IncrementalMesh(res, lin_defl, False, angular_deflection, True)
+
+    all_pos: list[np.ndarray] = []
+    all_nrm: list[np.ndarray] = []
+    all_idx: list[np.ndarray] = []
+    vert_offset = 0
+    total_area = 0.0
+
+    exp = TopExp_Explorer(res, TopAbs_FACE)
+    while exp.More():
+        sub_face = TopoDS.Face(exp.Current())
+        sub_mesh = _extract_face_mesh(sub_face, desc)
+        if sub_mesh is not None:
+            p, n, idx, a = sub_mesh
+            all_pos.append(p)
+            all_nrm.append(n)
+            all_idx.append(idx + vert_offset)
+            vert_offset += p.shape[0]
+            total_area += a
+        exp.Next()
+
+    if not all_pos:
+        return None
+    return (
+        np.vstack(all_pos),
+        np.vstack(all_nrm),
+        np.concatenate(all_idx),
+        total_area,
+    )
+
+
 def tessellate_part(
     part: PartInstance,
     descriptors: list[FaceDescriptor],
@@ -150,42 +245,33 @@ def tessellate_part(
     faces_payload: list[dict[str, Any]] = []
 
     for face_id, face in enumerate(part.faces):
-        loc = TopLoc_Location()
-        tri = BRep_Tool.Triangulation_s(face, loc)
-        if tri is None or tri.NbNodes() == 0 or tri.NbTriangles() == 0:
-            continue
-
-        n_nodes = tri.NbNodes()
-        n_tris = tri.NbTriangles()
-        has_loc = not loc.IsIdentity()
-        trsf = loc.Transformation() if has_loc else None
-
-        pos = np.empty((n_nodes, 3), dtype=np.float64)
-        for i in range(1, n_nodes + 1):
-            p = tri.Node(i)
-            if has_loc:
-                p = p.Transformed(trsf)
-            pos[i - 1] = (p.X(), p.Y(), p.Z())
-
-        is_rev = face.Orientation() == TopAbs_REVERSED
-        idx = np.empty(n_tris * 3, dtype=np.int32)
-        for t in range(1, n_tris + 1):
-            i1, i2, i3 = tri.Triangle(t).Get()
-            base = (t - 1) * 3
-            if is_rev:
-                idx[base] = i1 - 1
-                idx[base + 1] = i3 - 1
-                idx[base + 2] = i2 - 1
-            else:
-                idx[base] = i1 - 1
-                idx[base + 1] = i2 - 1
-                idx[base + 2] = i3 - 1
-
         desc = desc_by_id.get(face_id)
-        if desc is not None and desc.surface_type == "plane":
-            nrm = np.tile(np.asarray(desc.direction, dtype=np.float64), (n_nodes, 1))
-        else:
-            nrm = _compute_smooth_normals(pos, idx)
+        mesh = _extract_face_mesh(face, desc)
+        if mesh is None:
+            # Per-face fallback: heal face wire/p-curves and remesh individually
+            fixer = ShapeFix_Face(face)
+            fixer.Perform()
+            fixed_face = fixer.Face()
+            BRepMesh_IncrementalMesh(fixed_face, lin_defl, False, angular_deflection, True)
+            mesh = _extract_face_mesh(fixed_face, desc)
+            if mesh is None:
+                continue
+
+        pos, nrm, idx, tri_area = mesh
+
+        # Detect faces where the mesher dropped most of the surface (typically
+        # closed periodic faces whose seam was removed by UnifySameDomain).
+        # The exact B-Rep area is measured here directly (never from cached
+        # descriptors) so this check cannot be fooled by stale data.
+        gprops = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, gprops)
+        brep_area = abs(float(gprops.Mass()))
+        if brep_area > 1.0 and abs(tri_area - brep_area) > 0.25 * brep_area:
+            split_mesh = _tessellate_split_periodic_face(
+                face, desc, lin_defl, angular_deflection
+            )
+            if split_mesh is not None and abs(split_mesh[3] - brep_area) < abs(tri_area - brep_area):
+                pos, nrm, idx, tri_area = split_mesh
 
         color = part.face_colors.get(face_id)
         faces_payload.append(

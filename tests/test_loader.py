@@ -7,9 +7,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from OCP.BRep import BRep_Builder
+from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.Bnd import Bnd_Box
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
@@ -210,6 +212,13 @@ def test_split_bore_unifies_to_single_logical_face(tmp_path: Path):
     # one logical face merges multiple original faces.
     merged_counts = [len(v) for v in unified_parts[0].face_origin_map.values()]
     assert any(c >= 2 for c in merged_counts)
+
+    # Unified shape must stay topologically valid and triangulate every face.
+    assert BRepCheck_Analyzer(unified_parts[0].shape).IsValid()
+    BRepMesh_IncrementalMesh(unified_parts[0].shape, 0.2, False, 0.5, True)
+    for face in unified_parts[0].faces:
+        tri = BRep_Tool.Triangulation_s(face, TopLoc_Location())
+        assert tri is not None and tri.NbTriangles() > 0
 
 
 def test_flat_multi_solid_compound_splits_into_parts(tmp_path: Path):

@@ -68,7 +68,8 @@ from cad_automate.schemas import (
     Vec3,
 )
 
-_CACHE_VERSION = "v1"
+# Bump whenever loader/unification or extractor output can change face ids.
+_CACHE_VERSION = "v2-shapefix"
 _ZERO_SNAP = 1e-12
 _SURFACE_TYPE_NAMES = {
     GeomAbs_Plane: "plane",
@@ -630,7 +631,14 @@ def extract_assembly_features(
                 payload = _CachePayload.model_validate_json(
                     cache_file.read_text(encoding="utf-8")
                 )
-                if payload.version == _CACHE_VERSION:
+                # Only trust the cache if it matches the loaded topology exactly.
+                counts: dict[str, int] = {}
+                for d in payload.descriptors:
+                    counts[d.part_id] = counts.get(d.part_id, 0) + 1
+                expected = {p.part_id: len(p.faces) for p in parts}
+                if payload.version == _CACHE_VERSION and counts == {
+                    k: v for k, v in expected.items() if v > 0
+                }:
                     return ExtractionResult(
                         descriptors=payload.descriptors,
                         warnings=payload.warnings,

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.collections import (
     IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher,
     Sequence_TDF_Label,
@@ -30,6 +31,7 @@ from OCP.collections import (
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.Interface import Interface_Static
 from OCP.Quantity import Quantity_Color
+from OCP.ShapeFix import ShapeFix_Shape
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.STEPCAFControl import STEPCAFControl_Reader
 from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
@@ -246,9 +248,37 @@ def _process_prototype(
     unified_shape = unifier.Shape()
     history = unifier.History()
 
+    # Unification can occasionally break periodic/seam p-curves or wire
+    # orientations on complex imported solids (causing missing triangulations).
+    # Validate topology and heal with ShapeFix_Shape when needed.
+    fix_ctx = None
+    if not BRepCheck_Analyzer(unified_shape).IsValid():
+        fixer = ShapeFix_Shape(unified_shape)
+        fixer.Perform()
+        repaired = fixer.Shape()
+        if BRepCheck_Analyzer(repaired).IsValid():
+            unified_shape = repaired
+            fix_ctx = fixer.Context()
+        elif BRepCheck_Analyzer(local_shape).IsValid():
+            # Fallback: never return a broken shape if the raw shape was valid.
+            faces = [TopoDS.Face(orig_map.FindKey(i)) for i in range(1, n_orig + 1)]
+            origin_map = {i: [i] for i in range(n_orig)}
+            return _ProcessedPrototype(
+                unified_shape=local_shape,
+                faces=faces,
+                face_origin_map=origin_map,
+                face_colors=orig_face_colors,
+                default_color=default_color,
+            )
+
     unified_map = _map_faces(unified_shape)
     n_unified = unified_map.Extent()
     faces = [TopoDS.Face(unified_map.FindKey(i)) for i in range(1, n_unified + 1)]
+
+    def _resolve_unified_idx(candidate: TopoDS_Shape) -> int:
+        if fix_ctx is not None:
+            candidate = fix_ctx.Apply(candidate)
+        return unified_map.FindIndex(candidate)
 
     origin_map: dict[int, list[int]] = {i: [] for i in range(n_unified)}
     for orig_idx in range(n_orig):
@@ -256,11 +286,11 @@ def _process_prototype(
         modified = history.Modified(orig_face)
         if modified.Extent() > 0:
             for mod_shape in modified:
-                u_idx = unified_map.FindIndex(mod_shape)
+                u_idx = _resolve_unified_idx(mod_shape)
                 if u_idx > 0:
                     origin_map[u_idx - 1].append(orig_idx)
         elif not history.IsRemoved(orig_face):
-            u_idx = unified_map.FindIndex(orig_face)
+            u_idx = _resolve_unified_idx(orig_face)
             if u_idx > 0:
                 origin_map[u_idx - 1].append(orig_idx)
 
